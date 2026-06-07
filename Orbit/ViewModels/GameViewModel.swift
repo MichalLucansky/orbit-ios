@@ -119,6 +119,7 @@ final class GameViewModel {
         combo = 0
         bestComboThisGame = 0
         revivesUsed = 0
+        reviveGraceFrames = 0
         newHighScore = false
         showGameOver = false
         ringsSpawned = 0
@@ -161,12 +162,11 @@ final class GameViewModel {
         status = .paused
     }
 
-    /// Resumes the game loop after a pause. Resets `lastTickAt` so the player
-    /// doesn't get a huge dt jump on resume.
+    /// Resumes the game loop after a pause.
     func resume() {
         guard status == .paused else { return }
         status = .playing
-        startLoop()
+        startLoop() // re-anchors lastTickAt
     }
 
     func beginRotate(_ direction: RotationInput) {
@@ -240,7 +240,7 @@ final class GameViewModel {
                 if rings[i].y <= ball.y {
                     rings[i].passed = true
                     if rings[i].angleInGap(kRingContactAngle) {
-                        handlePass()
+                        handlePass(ringId: rings[i].id)
                     } else {
                         died = true
                         break
@@ -262,20 +262,20 @@ final class GameViewModel {
 
     // MARK: - Collision handlers
 
-    private func handlePass() {
+    private func handlePass(ringId: UUID) {
         combo += 1
         if combo > bestComboThisGame {
             bestComboThisGame = combo
         }
-        // Combo multiplier: 1x base, ramps to 3x at 10+ combo
+        // Combo multiplier: 1x base, ramps to 3x at 11+ combo
         let multiplier = min(3, 1 + (combo - 1) / 5)
         score += multiplier
         storage.incrementRingsPassed()
         if bestComboThisGame > storage.bestCombo {
             storage.updateBestCombo(bestComboThisGame)
         }
-        // Signal the view for haptic + visual feedback
-        lastPassedRingId = rings.first { $0.passed && $0.y <= ball.y }?.id
+        // Signal the view for haptic feedback — pass the actual ring ID.
+        lastPassedRingId = ringId
     }
 
     private func endGame() {

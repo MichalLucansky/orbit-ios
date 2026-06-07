@@ -1,15 +1,12 @@
 import SwiftUI
 import FactoryKit
-import CoreHaptics
 
 struct GameView: View {
     @State private var viewModel = Container.shared.gameViewModel()
-    @Injected(.adManager) private var adManager: AdManager
+    @Injected(\.adManager) private var adManager: AdManager
 
     /// Haptic engine — lightweight tick on pass, medium impact on death.
     @State private var impactGenerator = UIImpactFeedbackGenerator(style: .light)
-    @State private var lastHapticScore: Int = -1
-    @State private var lastHapticCombo: Int = -1
 
     var body: some View {
         GeometryReader { geo in

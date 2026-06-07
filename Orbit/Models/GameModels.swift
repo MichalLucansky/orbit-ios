@@ -142,32 +142,37 @@ struct RingPattern: Equatable {
                     palette: [.yellow, .orange, .red, .purple])
     ]
 
-    /// Smooth scroll speed between tiers so the player never hits a sudden wall.
-    /// Gap count and spin rate still jump at thresholds (discrete changes).
+    /// Smooth scroll speed and spin rate between tiers so the player never hits
+    /// a sudden wall. Gap count and gap size still jump at thresholds (discrete
+    /// changes). Clamps to the max tier — never extrapolates.
     static func current(for score: Int) -> RingPattern {
-        let base = levels[0]
-        var lower = base
-        var upper = base
+        let lower = levels.first!
+        // Find the tier whose threshold is <= score
+        var picked = lower
         for level in levels where level.scoreThreshold <= score {
-            lower = level
-            // Find the next tier for interpolation
-            for nextLevel in levels where nextLevel.scoreThreshold > score {
-                upper = nextLevel
-                break
-            }
+            picked = level
         }
-        // If we're at the max tier, return it directly
-        guard lower.scoreThreshold != upper.scoreThreshold else { return lower }
-        let range = Double(upper.scoreThreshold - lower.scoreThreshold)
-        let t = Double(score - lower.scoreThreshold) / range
+        // If we're at the max tier, return it directly (no extrapolation)
+        guard let maxTier = levels.last, picked.scoreThreshold < maxTier.scoreThreshold else {
+            return picked
+        }
+        // Find the next tier for interpolation
+        var upper = picked
+        for level in levels where level.scoreThreshold > picked.scoreThreshold {
+            upper = level
+            break
+        }
+        guard upper.scoreThreshold > picked.scoreThreshold else { return picked }
+        let range = Double(upper.scoreThreshold - picked.scoreThreshold)
+        let t = Double(score - picked.scoreThreshold) / range
         let lerp: (Double, Double) -> Double = { a, b in a + (b - a) * t }
         return RingPattern(
-            scoreThreshold: lower.scoreThreshold,
-            scrollSpeed: lerp(lower.scrollSpeed, upper.scrollSpeed),
-            gapSize: lower.gapSize,
-            gapCount: lower.gapCount,
-            spinRate: lerp(lower.spinRate, upper.spinRate),
-            palette: lower.palette
+            scoreThreshold: picked.scoreThreshold,
+            scrollSpeed: lerp(picked.scrollSpeed, upper.scrollSpeed),
+            gapSize: picked.gapSize,
+            gapCount: picked.gapCount,
+            spinRate: lerp(picked.spinRate, upper.spinRate),
+            palette: picked.palette
         )
     }
 }
