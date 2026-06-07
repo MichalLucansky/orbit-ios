@@ -13,6 +13,7 @@ let kRingContactAngle: Double = -.pi / 2
 enum GameStatus: String, Codable, Sendable {
     case ready
     case playing
+    case paused
     case gameOver
 }
 
@@ -141,12 +142,33 @@ struct RingPattern: Equatable {
                     palette: [.yellow, .orange, .red, .purple])
     ]
 
+    /// Smooth scroll speed between tiers so the player never hits a sudden wall.
+    /// Gap count and spin rate still jump at thresholds (discrete changes).
     static func current(for score: Int) -> RingPattern {
-        var picked = levels[0]
+        let base = levels[0]
+        var lower = base
+        var upper = base
         for level in levels where level.scoreThreshold <= score {
-            picked = level
+            lower = level
+            // Find the next tier for interpolation
+            for nextLevel in levels where nextLevel.scoreThreshold > score {
+                upper = nextLevel
+                break
+            }
         }
-        return picked
+        // If we're at the max tier, return it directly
+        guard lower.scoreThreshold != upper.scoreThreshold else { return lower }
+        let range = Double(upper.scoreThreshold - lower.scoreThreshold)
+        let t = Double(score - lower.scoreThreshold) / range
+        let lerp: (Double, Double) -> Double = { a, b in a + (b - a) * t }
+        return RingPattern(
+            scoreThreshold: lower.scoreThreshold,
+            scrollSpeed: lerp(lower.scrollSpeed, upper.scrollSpeed),
+            gapSize: lower.gapSize,
+            gapCount: lower.gapCount,
+            spinRate: lerp(lower.spinRate, upper.spinRate),
+            palette: lower.palette
+        )
     }
 }
 

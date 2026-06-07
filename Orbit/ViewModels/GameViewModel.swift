@@ -17,9 +17,13 @@ final class GameViewModel {
     static let maxRevives = 1
 
     /// Player-driven rotation rate while a side of the screen is held, in
-    /// radians per second. Tuned so a held thumb sweeps a full half-rotation
-    /// in about half a second.
-    static let manualRotateSpeed: Double = 6.0
+    /// radians per second. This **overrides** the ring's auto-spin rate
+    /// (rather than adding to it) so the player has predictable control.
+    /// Scales slightly with difficulty to keep reaction windows humanly passable.
+    static func manualRotateSpeed(for score: Int) -> Double {
+        let pattern = RingPattern.current(for: score)
+        return 6.0 + pattern.spinRate * 0.5
+    }
 
     /// Game loop timestep in seconds (60 Hz).
     static let timeStep: Double = 1.0 / 60.0
@@ -42,6 +46,12 @@ final class GameViewModel {
     var newHighScore: Bool = false
     var showGameOver: Bool = false
 
+    /// Exposed for the view to trigger haptic feedback on pass.
+    var lastPassedRingId: UUID? = nil
+
+    /// Exposed for the view to trigger haptic feedback on death.
+    var justDied: Bool = false
+
     var ball: Ball = Ball(x: 0, y: 0, radius: 14)
     var rings: [Ring] = []
 
@@ -58,6 +68,8 @@ final class GameViewModel {
     @ObservationIgnored private var loopTask: Task<Void, Never>?
     @ObservationIgnored private var ringsSpawned: Int = 0
     @ObservationIgnored private var lastTickAt: Date = .init()
+    /// Frames remaining after revive where collision is skipped (grace period).
+    @ObservationIgnored private var reviveGraceFrames: Int = 0
 
     // MARK: - Dependencies
 
@@ -133,6 +145,27 @@ final class GameViewModel {
         combo = 0
         showGameOver = false
         status = .playing
+        // Brief invulnerability — skip collision for the first 30 frames
+        // so the player has time to react after paying with an ad-watch.
+        reviveGraceFrames = 30
+        startLoop()
+    }
+
+    /// Pauses the game loop when the view disappears (e.g. user switches to
+    /// Stats tab). Prevents burning CPU and avoids game-over off-screen.
+    func pause() {
+        guard status == .playing else { return }
+        loopTask?.cancel()
+        loopTask = nil
+        rotationInput = .none
+        status = .paused
+    }
+
+    /// Resumes the game loop after a pause. Resets `lastTickAt` so the player
+    /// doesn't get a huge dt jump on resume.
+    func resume() {
+        guard status == .paused else { return }
+        status = .playing
         startLoop()
     }
 
@@ -169,16 +202,23 @@ final class GameViewModel {
     func tick(dt: Double) {
         guard status == .playing else { return }
         let pattern = RingPattern.current(for: score)
+        // Apply rotation — manual input overrides auto-spin for predictable control.
         let manualRate: Double
         switch rotationInput {
         case .none: manualRate = 0
-        case .ccw:  manualRate = -Self.manualRotateSpeed
-        case .cw:   manualRate = Self.manualRotateSpeed
+        case .ccw:  manualRate = -Self.manualRotateSpeed(for: score)
+        case .cw:   manualRate = Self.manualRotateSpeed(for: score)
         }
 
         for i in rings.indices {
             rings[i].y -= pattern.scrollSpeed * dt
-            rings[i].rotation += (rings[i].spinRate + manualRate) * dt
+            if manualRate != 0 {
+                // Manual input overrides auto-spin
+                rings[i].rotation += manualRate * dt
+            } else {
+                // Auto-spin when not holding
+                rings[i].rotation += rings[i].spinRate * dt
+            }
         }
 
         // Spawn new rings while the lowest one has crept too close to the
@@ -191,15 +231,20 @@ final class GameViewModel {
 
         // Collision: any unpassed ring that has reached/crossed the ball's y.
         // We iterate by index so `passed` mutation sticks.
+        // Skip collision during revive grace period.
         var died = false
-        for i in rings.indices where !rings[i].passed {
-            if rings[i].y <= ball.y {
-                rings[i].passed = true
-                if rings[i].angleInGap(kRingContactAngle) {
-                    handlePass()
-                } else {
-                    died = true
-                    break
+        if reviveGraceFrames > 0 {
+            reviveGraceFrames -= 1
+        } else {
+            for i in rings.indices where !rings[i].passed {
+                if rings[i].y <= ball.y {
+                    rings[i].passed = true
+                    if rings[i].angleInGap(kRingContactAngle) {
+                        handlePass()
+                    } else {
+                        died = true
+                        break
+                    }
                 }
             }
         }
@@ -218,15 +263,19 @@ final class GameViewModel {
     // MARK: - Collision handlers
 
     private func handlePass() {
-        score += 1
         combo += 1
         if combo > bestComboThisGame {
             bestComboThisGame = combo
         }
+        // Combo multiplier: 1x base, ramps to 3x at 10+ combo
+        let multiplier = min(3, 1 + (combo - 1) / 5)
+        score += multiplier
         storage.incrementRingsPassed()
         if bestComboThisGame > storage.bestCombo {
             storage.updateBestCombo(bestComboThisGame)
         }
+        // Signal the view for haptic + visual feedback
+        lastPassedRingId = rings.first { $0.passed && $0.y <= ball.y }?.id
     }
 
     private func endGame() {
@@ -241,6 +290,7 @@ final class GameViewModel {
         storage.updateHighScore(score)
         storage.updateBestCombo(bestComboThisGame)
         showGameOver = true
+        justDied = true
     }
 
     // MARK: - Spawning
@@ -281,7 +331,8 @@ final class GameViewModel {
         let radius = ringRadius()
         let spacing = radius * 2.4
         let newY = bottomY + spacing
-        let direction: Double = Bool.random() ? 1 : -1
+        // Alternate spin direction consistently for predictable rhythm.
+        let direction: Double = (ringsSpawned % 2 == 0) ? 1 : -1
         let color = pattern.palette[ringsSpawned % pattern.palette.count]
         rings.append(Ring(
             y: newY,

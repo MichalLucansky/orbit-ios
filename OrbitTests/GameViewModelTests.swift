@@ -57,9 +57,8 @@ struct GameViewModelTests {
         vm.beginRotate(.cw)
         vm.tick(dt: 0.1)
         let delta = vm.rings[0].rotation - ring0.rotation
-        // CW manual rate is +manualRotateSpeed (6.0). Spin rate is around 0.5
-        // for pattern 0, so manual should clearly dominate.
-        #expect(delta > 0.4)
+        // CW manual rate overrides spin entirely — should be ~6.0 * 0.1 = 0.6
+        #expect(abs(delta - 0.6) < 0.1)
         vm.endRotate()
     }
 

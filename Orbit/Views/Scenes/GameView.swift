@@ -1,9 +1,15 @@
 import SwiftUI
 import FactoryKit
+import CoreHaptics
 
 struct GameView: View {
     @State private var viewModel = Container.shared.gameViewModel()
-    @Injected(\.adManager) private var adManager: AdManager
+    @Injected(.adManager) private var adManager: AdManager
+
+    /// Haptic engine — lightweight tick on pass, medium impact on death.
+    @State private var impactGenerator = UIImpactFeedbackGenerator(style: .light)
+    @State private var lastHapticScore: Int = -1
+    @State private var lastHapticCombo: Int = -1
 
     var body: some View {
         GeometryReader { geo in
@@ -42,9 +48,34 @@ struct GameView: View {
                 if viewModel.status == .ready {
                     viewModel.startNewGame()
                 }
+                // Resume if we were paused (e.g. tab switch)
+                if viewModel.status == .paused {
+                    viewModel.resume()
+                }
+            }
+            .onDisappear {
+                // Pause the loop when switching away — prevents CPU burn and
+                // off-screen game-over.
+                if viewModel.status == .playing {
+                    viewModel.pause()
+                }
             }
             .onChange(of: geo.size) { _, newSize in
                 viewModel.updateWorld(size: newSize)
+            }
+            .onChange(of: viewModel.justDied) { _, died in
+                if died {
+                    impactGenerator.impactStyle = .heavy
+                    impactGenerator.prepare()
+                    impactGenerator.impactOccurred()
+                    impactGenerator.impactStyle = .light
+                    viewModel.justDied = false
+                }
+            }
+            .onChange(of: viewModel.lastPassedRingId) { _, _ in
+                // Light tick on each successful pass
+                impactGenerator.prepare()
+                impactGenerator.impactOccurred()
             }
             .overlay {
                 if viewModel.showGameOver {
@@ -79,6 +110,8 @@ struct GameView: View {
                 Text("\(viewModel.score)")
                     .font(.system(size: 40, weight: .heavy, design: .rounded))
                     .foregroundColor(.white)
+                    .id(viewModel.score)
+                    .transition(.scale.combined(with: .opacity))
             }
 
             Spacer()
@@ -90,13 +123,18 @@ struct GameView: View {
                 Text("\(viewModel.highScore)")
                     .font(.system(size: 22, weight: .bold, design: .rounded))
                     .foregroundColor(.orange)
-                if viewModel.combo >= 3 {
-                    Text("COMBO x\(viewModel.combo)")
+                if viewModel.combo >= 2 {
+                    let multiplier = min(3, 1 + (viewModel.combo - 1) / 5)
+                    Text("COMBO x\(viewModel.combo) (\(multiplier)x)")
                         .font(.caption2.weight(.bold))
-                        .foregroundColor(.cyan)
+                        .foregroundColor(multiplier >= 3 ? .yellow : .cyan)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
-                        .background(Color.cyan.opacity(0.18), in: Capsule())
+                        .background(
+                            (multiplier >= 3 ? Color.yellow : Color.cyan).opacity(0.18),
+                            in: Capsule()
+                        )
+                        .id(viewModel.combo)
                         .transition(.scale.combined(with: .opacity))
                 }
             }
@@ -104,6 +142,7 @@ struct GameView: View {
         .padding(.horizontal, 20)
         .padding(.top, 8)
         .animation(.easeInOut(duration: 0.15), value: viewModel.combo)
+        .animation(.easeInOut(duration: 0.15), value: viewModel.score)
     }
 
     // MARK: - Playfield canvas
@@ -144,25 +183,72 @@ struct GameView: View {
                         clockwise: false
                     )
                 }
+                // Glow behind ring stroke for visual pop.
+                context.stroke(
+                    path,
+                    with: .color(ring.color.opacity(0.25)),
+                    style: StrokeStyle(lineWidth: ring.thickness + 8, lineCap: .round)
+                )
                 context.stroke(
                     path,
                     with: .color(ring.color),
                     style: StrokeStyle(lineWidth: ring.thickness, lineCap: .round)
                 )
+                // Gap edge highlights — small bright dots at gap boundaries
+                // so the player can read the gap even at speed.
+                for i in 0..<max(1, ring.gapCount) {
+                    let gapCenter = ring.rotation + step * Double(i)
+                    for edgeAngle in [gapCenter - half, gapCenter + half] {
+                        let edgeX = center.x + cos(edgeAngle) * ring.radius
+                        let edgeY = center.y + sin(edgeAngle) * ring.radius
+                        let edgeRect = CGRect(
+                            x: edgeX - 2, y: edgeY - 2,
+                            width: 4, height: 4
+                        )
+                        context.fill(
+                            Path(ellipseIn: edgeRect),
+                            with: .color(.white.opacity(0.7))
+                        )
+                    }
+                }
             }
 
-            // Ball — glowing white circle.
+            // Ball — radial gradient with glow halo (matches BallView preview).
             let r = viewModel.ball.radius
-            let ballRect = CGRect(
-                x: viewModel.ball.x - r,
-                y: viewModel.ball.y - r,
-                width: r * 2,
-                height: r * 2
+            let ballCenter = CGPoint(x: viewModel.ball.x, y: viewModel.ball.y)
+            // Outer glow.
+            let glowRect = CGRect(
+                x: ballCenter.x - r * 2, y: ballCenter.y - r * 2,
+                width: r * 4, height: r * 4
             )
-            // Soft glow halo.
-            let glow = ballRect.insetBy(dx: -r * 0.7, dy: -r * 0.7)
-            context.fill(Path(ellipseIn: glow), with: .color(.white.opacity(0.12)))
-            context.fill(Path(ellipseIn: ballRect), with: .color(.white))
+            let glowGradient = RadialGradient(
+                center: .center,
+                startRadius: 0,
+                endRadius: r * 2,
+                colors: [.white.opacity(0.3), .clear]
+            )
+            context.fill(Path(ellipseIn: glowRect), with: glowGradient)
+            // Inner ball with gradient.
+            let ballRect = CGRect(
+                x: ballCenter.x - r, y: ballCenter.y - r,
+                width: r * 2, height: r * 2
+            )
+            let ballGradient = RadialGradient(
+                center: CGPoint(x: ballRect.midX, y: ballRect.midY),
+                startRadius: 0,
+                endRadius: r,
+                colors: [.white, .white.opacity(0.85)]
+            )
+            context.fill(Path(ellipseIn: ballRect), with: ballGradient)
+            // Bright center highlight.
+            let highlightRect = CGRect(
+                x: ballCenter.x - r * 0.3, y: ballCenter.y - r * 0.3,
+                width: r * 0.6, height: r * 0.6
+            )
+            context.fill(
+                Path(ellipseIn: highlightRect),
+                with: .color(.white.opacity(0.9))
+            )
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
