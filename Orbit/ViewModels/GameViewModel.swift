@@ -1,0 +1,298 @@
+import Foundation
+import SwiftUI
+import Observation
+import FactoryKit
+
+/// Drives a single round of Orbit: owns the ball, the spawned rings, the
+/// fixed-timestep game loop, collision detection, scoring/difficulty scaling
+/// and the revive flow.
+@Observable
+@MainActor
+final class GameViewModel {
+
+    // MARK: - Configuration
+
+    /// Cap on how many revives ("watch ad to continue") the player can use per
+    /// game. One feels generous without trivialising the high score.
+    static let maxRevives = 1
+
+    /// Player-driven rotation rate while a side of the screen is held, in
+    /// radians per second. Tuned so a held thumb sweeps a full half-rotation
+    /// in about half a second.
+    static let manualRotateSpeed: Double = 6.0
+
+    /// Game loop timestep in seconds (60 Hz).
+    static let timeStep: Double = 1.0 / 60.0
+
+    // MARK: - Player input
+
+    enum RotationInput: Equatable {
+        case none
+        case ccw
+        case cw
+    }
+
+    // MARK: - State
+
+    var status: GameStatus = .ready
+    var score: Int = 0
+    var combo: Int = 0
+    var bestComboThisGame: Int = 0
+    var revivesUsed: Int = 0
+    var newHighScore: Bool = false
+    var showGameOver: Bool = false
+
+    var ball: Ball = Ball(x: 0, y: 0, radius: 14)
+    var rings: [Ring] = []
+
+    /// Cached size of the play area (set by the view). Rings and ball position
+    /// are scaled off this so the game adapts to any device.
+    var worldSize: CGSize = .zero
+
+    /// Which side of the screen is currently being held (drives manual ring
+    /// rotation). `none` lets rings spin at their built-in `spinRate`.
+    var rotationInput: RotationInput = .none
+
+    // MARK: - Internal book-keeping (not observed)
+
+    @ObservationIgnored private var loopTask: Task<Void, Never>?
+    @ObservationIgnored private var ringsSpawned: Int = 0
+    @ObservationIgnored private var lastTickAt: Date = .init()
+
+    // MARK: - Dependencies
+
+    @ObservationIgnored
+    @Injected(\.gameStorageManager) private var storage: GameStorageManager
+
+    // MARK: - Computed
+
+    var highScore: Int { storage.highScore }
+    var canRevive: Bool { status == .gameOver && revivesUsed < Self.maxRevives }
+
+    // MARK: - Lifecycle
+
+    deinit {
+        loopTask?.cancel()
+    }
+
+    // MARK: - World sizing
+
+    /// Called by the view when the geometry of the playfield is known/changes.
+    /// Updates ball anchor and reseeds rings if the game has not started.
+    func updateWorld(size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        let widthChanged = abs(size.width - worldSize.width) > 0.5
+        worldSize = size
+        ball.x = size.width / 2
+        ball.y = size.height * 0.28
+        ball.radius = max(10, min(18, size.width * 0.035))
+        if status == .ready, rings.isEmpty {
+            seedInitialRings()
+        } else if widthChanged {
+            // Width change (e.g. rotation) — rescale ring radii so they still
+            // span the playfield consistently.
+            let r = ringRadius()
+            for i in rings.indices {
+                rings[i].radius = r
+                rings[i].thickness = max(10, r * 0.16)
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    func startNewGame() {
+        loopTask?.cancel()
+        score = 0
+        combo = 0
+        bestComboThisGame = 0
+        revivesUsed = 0
+        newHighScore = false
+        showGameOver = false
+        ringsSpawned = 0
+        rings.removeAll()
+        rotationInput = .none
+        if worldSize.width > 0 {
+            seedInitialRings()
+        }
+        status = .playing
+        startLoop()
+    }
+
+    /// Grants a "bonus life" after the player watches a rewarded ad: clears
+    /// any rings already in the danger zone above the ball and resumes play
+    /// with combo reset. No-op if not eligible.
+    func revive() {
+        guard canRevive else { return }
+        revivesUsed += 1
+        // Clear everything still on screen so the player gets breathing room
+        // and reseed with fresh rings entering from the bottom.
+        rings.removeAll()
+        ringsSpawned = 0
+        seedInitialRings()
+        combo = 0
+        showGameOver = false
+        status = .playing
+        startLoop()
+    }
+
+    func beginRotate(_ direction: RotationInput) {
+        guard status == .playing else { return }
+        rotationInput = direction
+    }
+
+    func endRotate() {
+        rotationInput = .none
+    }
+
+    // MARK: - Game loop
+
+    private func startLoop() {
+        loopTask?.cancel()
+        lastTickAt = Date()
+        loopTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 16_666_666)
+                guard let self else { return }
+                guard self.status == .playing else { continue }
+                let now = Date()
+                let dt = min(now.timeIntervalSince(self.lastTickAt), 0.05)
+                self.lastTickAt = now
+                self.tick(dt: dt)
+            }
+        }
+    }
+
+    /// Advances physics, applies rotation, spawns/cleans rings, runs the
+    /// collision check. Exposed `internal` so tests can drive deterministic
+    /// frames.
+    func tick(dt: Double) {
+        guard status == .playing else { return }
+        let pattern = RingPattern.current(for: score)
+        let manualRate: Double
+        switch rotationInput {
+        case .none: manualRate = 0
+        case .ccw:  manualRate = -Self.manualRotateSpeed
+        case .cw:   manualRate = Self.manualRotateSpeed
+        }
+
+        for i in rings.indices {
+            rings[i].y -= pattern.scrollSpeed * dt
+            rings[i].rotation += (rings[i].spinRate + manualRate) * dt
+        }
+
+        // Spawn new rings while the lowest one has crept too close to the
+        // visible area — keeps the column infinite without overspawning.
+        let spawnGap = ringRadius() * 2.4
+        while let bottomY = rings.map(\.y).max(),
+              bottomY < worldSize.height + spawnGap * 0.5 {
+            spawnRing(after: bottomY, pattern: pattern)
+        }
+
+        // Collision: any unpassed ring that has reached/crossed the ball's y.
+        // We iterate by index so `passed` mutation sticks.
+        var died = false
+        for i in rings.indices where !rings[i].passed {
+            if rings[i].y <= ball.y {
+                rings[i].passed = true
+                if rings[i].angleInGap(kRingContactAngle) {
+                    handlePass()
+                } else {
+                    died = true
+                    break
+                }
+            }
+        }
+
+        if died {
+            endGame()
+            return
+        }
+
+        // Cleanup: drop rings that have travelled well above the ball — they
+        // can no longer be seen or interacted with.
+        let cullAbove = ball.y - ringRadius() - 80
+        rings.removeAll { $0.y < cullAbove }
+    }
+
+    // MARK: - Collision handlers
+
+    private func handlePass() {
+        score += 1
+        combo += 1
+        if combo > bestComboThisGame {
+            bestComboThisGame = combo
+        }
+        storage.incrementRingsPassed()
+        if bestComboThisGame > storage.bestCombo {
+            storage.updateBestCombo(bestComboThisGame)
+        }
+    }
+
+    private func endGame() {
+        loopTask?.cancel()
+        loopTask = nil
+        rotationInput = .none
+        status = .gameOver
+        storage.incrementGamesPlayed()
+        if score > storage.highScore {
+            newHighScore = true
+        }
+        storage.updateHighScore(score)
+        storage.updateBestCombo(bestComboThisGame)
+        showGameOver = true
+    }
+
+    // MARK: - Spawning
+
+    /// World-frame radius for newly spawned rings. Scales with playfield width
+    /// so the ring fills the screen comfortably without cropping.
+    func ringRadius() -> Double {
+        max(60, min(worldSize.width * 0.38, 180))
+    }
+
+    private func seedInitialRings() {
+        guard worldSize.width > 0 else { return }
+        let pattern = RingPattern.current(for: score)
+        let radius = ringRadius()
+        let spacing = radius * 2.4
+        // Start the first ring just below the visible area so the player has
+        // a moment to read the gap before reacting.
+        var y = worldSize.height + radius * 0.6
+        for i in 0..<5 {
+            let direction: Double = (i % 2 == 0) ? 1 : -1
+            let color = pattern.palette[i % pattern.palette.count]
+            rings.append(Ring(
+                y: y,
+                radius: radius,
+                thickness: max(10, radius * 0.16),
+                rotation: Double.random(in: 0..<(2 * .pi)),
+                spinRate: pattern.spinRate * direction,
+                gapCount: pattern.gapCount,
+                gapSize: pattern.gapSize,
+                color: color
+            ))
+            y += spacing
+            ringsSpawned += 1
+        }
+    }
+
+    private func spawnRing(after bottomY: Double, pattern: RingPattern) {
+        let radius = ringRadius()
+        let spacing = radius * 2.4
+        let newY = bottomY + spacing
+        let direction: Double = Bool.random() ? 1 : -1
+        let color = pattern.palette[ringsSpawned % pattern.palette.count]
+        rings.append(Ring(
+            y: newY,
+            radius: radius,
+            thickness: max(10, radius * 0.16),
+            rotation: Double.random(in: 0..<(2 * .pi)),
+            spinRate: pattern.spinRate * direction,
+            gapCount: pattern.gapCount,
+            gapSize: pattern.gapSize,
+            color: color
+        ))
+        ringsSpawned += 1
+    }
+}
