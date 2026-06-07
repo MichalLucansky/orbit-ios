@@ -18,10 +18,4 @@ extension Container {
         self { StatsViewModel() }
             .shared
     }
-
-    @MainActor
-    var adManager: Factory<AdManager> {
-        self { AdManager() }
-            .singleton
-    }
 }

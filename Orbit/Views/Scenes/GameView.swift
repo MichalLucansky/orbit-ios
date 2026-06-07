@@ -1,9 +1,8 @@
 import SwiftUI
-import FactoryKit
+import LucanskyAds
 
 struct GameView: View {
     @State private var viewModel = Container.shared.gameViewModel()
-    @Injected(\.adManager) private var adManager: AdManager
 
     /// Haptic engine — lightweight tick on pass, medium impact on death.
     @State private var impactGenerator = UIImpactFeedbackGenerator(style: .light)
@@ -36,7 +35,6 @@ struct GameView: View {
                     headerHUD
                     Spacer()
                     BannerAdView()
-                        .frame(width: 320, height: 50)
                         .padding(.bottom, 4)
                 }
             }
@@ -80,9 +78,9 @@ struct GameView: View {
                         score: viewModel.score,
                         bestCombo: viewModel.bestComboThisGame,
                         newHighScore: viewModel.newHighScore,
-                        canWatchAd: viewModel.canRevive && adManager.isRewardedAdReady,
+                        canWatchAd: viewModel.canRevive && AdService.shared.isRewardedAdReady,
                         onWatchAd: {
-                            adManager.showRewardedAd {
+                            AdService.shared.showRewardedAd {
                                 viewModel.revive()
                             }
                         },

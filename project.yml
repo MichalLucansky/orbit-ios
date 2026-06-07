@@ -15,9 +15,8 @@ packages:
   Factory:
     url: https://github.com/hmlongco/Factory
     from: "3.0.4"
-  GoogleMobileAds:
-    url: https://github.com/googleads/swift-package-manager-google-mobile-ads.git
-    from: "12.0.0"
+  LucanskyAds:
+    path: ../lucansky-ads
 
 targets:
   Orbit:
@@ -31,8 +30,8 @@ targets:
     dependencies:
       - package: Factory
         product: FactoryKit
-      - package: GoogleMobileAds
-        product: GoogleMobileAds
+      - package: LucanskyAds
+        product: LucanskyAds
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lucansky.orbit
