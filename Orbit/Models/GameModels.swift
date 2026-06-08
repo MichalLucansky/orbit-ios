@@ -69,8 +69,14 @@ struct Ring: Identifiable, Equatable {
 
     /// Returns true if `angle` falls within any of the ring's gaps in world
     /// coordinates, accounting for the current rotation.
-    func angleInGap(_ angle: Double) -> Bool {
-        let half = gapSize / 2
+    ///
+    /// `margin` narrows every gap by that many radians on each side. Collision
+    /// passes the ball's angular half-width here so the ball must *fully* fit
+    /// through the gap — otherwise a ball whose centre sits just inside the gap
+    /// edge would slip past while its side clearly overlaps the solid arc.
+    func angleInGap(_ angle: Double, margin: Double = 0) -> Bool {
+        let half = gapSize / 2 - margin
+        guard half > 0 else { return false }
         let step = (2 * .pi) / Double(gapCount)
         for i in 0..<gapCount {
             let center = rotation + step * Double(i)
