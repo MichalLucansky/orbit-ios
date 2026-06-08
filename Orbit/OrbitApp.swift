@@ -1,5 +1,5 @@
 import SwiftUI
-import LucanskyAds
+import AdMobKit
 
 @main
 struct OrbitApp: App {

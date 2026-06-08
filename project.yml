@@ -15,8 +15,9 @@ packages:
   Factory:
     url: https://github.com/hmlongco/Factory
     from: "3.0.4"
-  LucanskyAds:
-    path: ../lucansky-ads
+  AdMobKit:
+    url: https://github.com/MichalLucansky/admob-kit.git
+    from: "1.0.0"
 
 targets:
   Orbit:
@@ -30,8 +31,8 @@ targets:
     dependencies:
       - package: Factory
         product: FactoryKit
-      - package: LucanskyAds
-        product: LucanskyAds
+      - package: AdMobKit
+        product: AdMobKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lucansky.orbit

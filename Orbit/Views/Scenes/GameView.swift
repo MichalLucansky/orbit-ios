@@ -1,5 +1,5 @@
 import SwiftUI
-import LucanskyAds
+import AdMobKit
 
 struct GameView: View {
     @State private var viewModel = Container.shared.gameViewModel()
