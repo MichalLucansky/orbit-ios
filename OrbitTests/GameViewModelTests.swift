@@ -78,6 +78,39 @@ struct GameViewModelTests {
         #expect(vm.status == .playing)
     }
 
+    @Test func collidesAtLeadingEdgeBeforeCentreReachesBall() {
+        let vm = makeViewModel()
+        vm.startNewGame()
+        let r = vm.rings[0].radius
+        // Gap at the top, ring's leading (top) edge just touching the ball while
+        // its centre is still a full radius below.
+        vm.rings[0].rotation = kRingContactAngle
+        vm.rings[0].spinRate = 0
+        vm.rotationInput = .none
+        vm.rings[0].y = vm.ball.y + r - 1
+        // Shove the queued rings far out of the way so only ring 0 is in play.
+        for i in 1..<vm.rings.count { vm.rings[i].y = vm.ball.y + 5000 }
+        vm.tick(dt: 1.0 / 60.0)
+        // Counted as passed even though the centre never reached the ball.
+        #expect(vm.score >= 1)
+        #expect(vm.status == .playing)
+    }
+
+    @Test func noCollisionUntilLeadingEdgeReachesBall() {
+        let vm = makeViewModel()
+        vm.startNewGame()
+        let r = vm.rings[0].radius
+        // Fatal gap orientation, but the top edge is still below the ball — the
+        // ball is sitting in the open space above the ring, so nothing happens.
+        vm.rings[0].rotation = .pi / 2
+        vm.rings[0].spinRate = 0
+        vm.rings[0].y = vm.ball.y + r + 40
+        for i in 1..<vm.rings.count { vm.rings[i].y = vm.ball.y + 5000 }
+        vm.tick(dt: 1.0 / 60.0)
+        #expect(vm.status == .playing)
+        #expect(!vm.rings[0].passed)
+    }
+
     @Test func misalignedGapEndsGame() {
         let vm = makeViewModel()
         vm.startNewGame()

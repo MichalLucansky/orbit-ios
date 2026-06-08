@@ -223,25 +223,47 @@ final class GameViewModel {
 
         // Spawn new rings while the lowest one has crept too close to the
         // visible area — keeps the column infinite without overspawning.
-        let spawnGap = ringRadius() * 2.4
         while let bottomY = rings.map(\.y).max(),
-              bottomY < worldSize.height + spawnGap * 0.5 {
+              bottomY < worldSize.height + ringSpacing() {
             spawnRing(after: bottomY, pattern: pattern)
         }
 
-        // Collision: any unpassed ring that has reached/crossed the ball's y.
-        // We iterate by index so `passed` mutation sticks.
+        // Collision: the ball meets each ring at the ring's *leading edge* — the
+        // top of the rising circle — which is the point on the band directly
+        // above the ring centre (kRingContactAngle). Deciding here (rather than
+        // when the ring centre reaches the ball) keeps the verdict exactly where
+        // the ball visually touches the band, so the gap alignment reads true.
         // Skip collision during revive grace period.
         var died = false
         if reviveGraceFrames > 0 {
             reviveGraceFrames -= 1
         } else {
-            for i in rings.indices where !rings[i].passed {
-                if rings[i].y <= ball.y {
-                    rings[i].passed = true
-                    if rings[i].angleInGap(kRingContactAngle) {
-                        handlePass(ringId: rings[i].id)
-                    } else {
+            for i in rings.indices {
+                let topEdge = rings[i].y - rings[i].radius
+                // The ball must clear the gap by its own width, not just get its
+                // centre point inside it — so narrow the gap by the angle the
+                // ball subtends at the ring's radius.
+                let ballHalfAngle = asin(min(1, ball.radius / rings[i].radius))
+                let aligned = rings[i].angleInGap(kRingContactAngle, margin: ballHalfAngle)
+
+                if !rings[i].passed {
+                    // Leading edge reaches the ball — credit the pass or die.
+                    if topEdge <= ball.y {
+                        rings[i].passed = true
+                        if aligned {
+                            handlePass(ringId: rings[i].id)
+                        } else {
+                            died = true
+                            break
+                        }
+                    }
+                } else {
+                    // Already credited, but the band's top arc is still sweeping
+                    // past the ball. Keep checking every frame it remains in
+                    // contact so a fast-rotating solid arc can't tunnel through
+                    // after the leading-edge pass.
+                    let contactReach = ball.radius + rings[i].thickness / 2
+                    if topEdge >= ball.y - contactReach, !aligned {
                         died = true
                         break
                     }
@@ -254,8 +276,11 @@ final class GameViewModel {
             return
         }
 
-        // Cleanup: drop rings that have travelled well above the ball — they
-        // can no longer be seen or interacted with.
+        // Cleanup: a passed ring fades out as the ball sinks from its rim toward
+        // its centre; remove it once the centre reaches the ball so the solid
+        // trailing arc is gone before it could clip the ball. The second pass is
+        // a safety net for anything that climbed well above the ball.
+        rings.removeAll { $0.passed && $0.y <= ball.y }
         let cullAbove = ball.y - ringRadius() - 80
         rings.removeAll { $0.y < cullAbove }
     }
@@ -298,17 +323,23 @@ final class GameViewModel {
     /// World-frame radius for newly spawned rings. Scales with playfield width
     /// so the ring fills the screen comfortably without cropping.
     func ringRadius() -> Double {
-        max(60, min(worldSize.width * 0.38, 180))
+        max(64, min(worldSize.width * 0.32, 130))
+    }
+
+    /// Vertical distance between consecutive ring centres. Kept above `2 *
+    /// ringRadius` so stacked rings never visually overlap.
+    func ringSpacing() -> Double {
+        ringRadius() * 2.3
     }
 
     private func seedInitialRings() {
         guard worldSize.width > 0 else { return }
         let pattern = RingPattern.current(for: score)
         let radius = ringRadius()
-        let spacing = radius * 2.4
-        // Start the first ring just below the visible area so the player has
-        // a moment to read the gap before reacting.
-        var y = worldSize.height + radius * 0.6
+        let spacing = ringSpacing()
+        // Start the first ring rising from the bottom edge so the player can see
+        // it approach and has a couple of seconds to line up the gap.
+        var y = worldSize.height + radius
         for i in 0..<5 {
             let direction: Double = (i % 2 == 0) ? 1 : -1
             let color = pattern.palette[i % pattern.palette.count]
@@ -329,7 +360,7 @@ final class GameViewModel {
 
     private func spawnRing(after bottomY: Double, pattern: RingPattern) {
         let radius = ringRadius()
-        let spacing = radius * 2.4
+        let spacing = ringSpacing()
         let newY = bottomY + spacing
         // Alternate spin direction consistently for predictable rhythm.
         let direction: Double = (ringsSpawned % 2 == 0) ? 1 : -1
